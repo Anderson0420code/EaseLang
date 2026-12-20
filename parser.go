@@ -573,7 +573,7 @@ func (p *Parser) parsePrimary() (Expr, error) {
 			return &LiteralExpr{Value: nil}, nil
 		default:
 			if t.Literal == "ask" && !p.check(tokenNewline, tokenEOF, tokenRightParen, tokenComma, tokenRightBracket, tokenPipe, tokenAnd, tokenOr, tokenEqualEqual, tokenBangEqual, tokenLess, tokenLessEqual, tokenGreater, tokenGreaterEqual, tokenPlus, tokenMinus, tokenStar, tokenSlash, tokenPercent) {
-				arg, err := p.parseExpression()
+				arg, err := p.parsePostfix()
 				if err != nil {
 					return nil, err
 				}
