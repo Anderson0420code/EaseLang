@@ -98,6 +98,32 @@ output(second)
 	}
 }
 
+func TestTypedAskFunctions(t *testing.T) {
+	source := `#eas
+count = int.ask("Count: ")
+name = str.ask("Name: ")
+output(type(count), count, name)
+`
+	got := runEase(t, source, "007\nAda\n")
+	want := "Count: Name: int 7 Ada\n"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestIntAskReportsInvalidInput(t *testing.T) {
+	source := `#eas
+try
+    value = int.ask("Number: ")
+catch error
+    output(error)
+`
+	got := runEase(t, source, "not a number\n")
+	if !strings.Contains(got, `int.ask could not parse "not a number" as an integer`) {
+		t.Fatalf("expected typed input error, got %q", got)
+	}
+}
+
 func TestAskPromptAndModuloAreExpressions(t *testing.T) {
 	source := `#eas
 try

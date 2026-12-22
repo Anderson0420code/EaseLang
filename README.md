@@ -78,6 +78,7 @@ input such as `007` remains text.
 | Console | `output(value, ...)` | Print values separated by spaces and end with a newline |
 | Console | `Terminal.write(value, ...)` | Write values to the active terminal/cell output |
 | Input | `ask(prompt?)` | Display an optional prompt and read/infer one input line |
+| Typed input | `int.ask(prompt)`, `str.ask(prompt)` | Read an integer (invalid input errors) or preserve input as text |
 | Conversion | `str(value)`, `int(value)`, `float(value)`, `bool(value)` | Explicitly convert; `bool` accepts only a bool |
 | Introspection | `type(value)`, `len(value)` | Return runtime type name or length of text/list/map |
 | Numeric | `abs(n)`, `min(values...)`, `max(values...)`, `sum(list)`, `mean(list)` | Numeric helpers; aggregates require one numeric type |
