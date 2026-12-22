@@ -2,6 +2,19 @@ package easelang
 
 type Node interface{ isNode() }
 
+type SourcePosition struct {
+	Line   int
+	Column int
+}
+
+func (p *SourcePosition) SetPosition(position SourcePosition) { *p = position }
+func (p *SourcePosition) GetPosition() SourcePosition         { return *p }
+
+type PositionSetter interface {
+	SetPosition(SourcePosition)
+	GetPosition() SourcePosition
+}
+
 type Program struct {
 	Statements []Statement
 }
@@ -18,12 +31,16 @@ type Expr interface {
 	isExpr()
 }
 
-type ExprStatement struct{ Expr Expr }
+type ExprStatement struct {
+	SourcePosition
+	Expr Expr
+}
 
 func (*ExprStatement) isNode()      {}
 func (*ExprStatement) isStatement() {}
 
 type AssignStatement struct {
+	SourcePosition
 	Name  string
 	Value Expr
 }
@@ -31,22 +48,29 @@ type AssignStatement struct {
 func (*AssignStatement) isNode()      {}
 func (*AssignStatement) isStatement() {}
 
-type OutputStatement struct{ Values []Expr }
+type OutputStatement struct {
+	SourcePosition
+	Values []Expr
+}
 
 func (*OutputStatement) isNode()      {}
 func (*OutputStatement) isStatement() {}
 
-type ReturnStatement struct{ Value Expr }
+type ReturnStatement struct {
+	SourcePosition
+	Value Expr
+}
 
 func (*ReturnStatement) isNode()      {}
 func (*ReturnStatement) isStatement() {}
 
-type BreakStatement struct{}
+type BreakStatement struct{ SourcePosition }
 
 func (*BreakStatement) isNode()      {}
 func (*BreakStatement) isStatement() {}
 
 type WhenStatement struct {
+	SourcePosition
 	Cases []WhenCase
 	Else  []Statement
 }
@@ -59,6 +83,7 @@ func (*WhenStatement) isNode()      {}
 func (*WhenStatement) isStatement() {}
 
 type RepeatStatement struct {
+	SourcePosition
 	Count Expr
 	Body  []Statement
 }
@@ -67,6 +92,7 @@ func (*RepeatStatement) isNode()      {}
 func (*RepeatStatement) isStatement() {}
 
 type ForStatement struct {
+	SourcePosition
 	Name     string
 	Iterable Expr
 	Body     []Statement
@@ -76,6 +102,7 @@ func (*ForStatement) isNode()      {}
 func (*ForStatement) isStatement() {}
 
 type FunctionStatement struct {
+	SourcePosition
 	Name   string
 	Params []string
 	Body   []Statement
@@ -85,10 +112,25 @@ func (*FunctionStatement) isNode()      {}
 func (*FunctionStatement) isStatement() {}
 
 type TryStatement struct {
+	SourcePosition
 	Body      []Statement
 	ErrorName string
 	Catch     []Statement
 }
+
+type PassStatement struct{ SourcePosition }
+
+func (*PassStatement) isNode()      {}
+func (*PassStatement) isStatement() {}
+
+type WhileStatement struct {
+	SourcePosition
+	Condition Expr
+	Body      []Statement
+}
+
+func (*WhileStatement) isNode()      {}
+func (*WhileStatement) isStatement() {}
 
 func (*TryStatement) isNode()      {}
 func (*TryStatement) isStatement() {}
@@ -132,6 +174,16 @@ type ListExpr struct{ Elements []Expr }
 
 func (*ListExpr) isNode() {}
 func (*ListExpr) isExpr() {}
+
+type MapEntry struct {
+	Key   string
+	Value Expr
+}
+
+type MapExpr struct{ Entries []MapEntry }
+
+func (*MapExpr) isNode() {}
+func (*MapExpr) isExpr() {}
 
 type CallExpr struct {
 	Callee Expr

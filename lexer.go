@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type TokenType int
@@ -37,7 +38,10 @@ const (
 	tokenRightParen
 	tokenLeftBracket
 	tokenRightBracket
+	tokenLeftBrace
+	tokenRightBrace
 	tokenComma
+	tokenColon
 	tokenDot
 )
 
@@ -64,6 +68,7 @@ func Lexer(source string) ([]Token, error) {
 	lines := strings.Split(strings.ReplaceAll(source, "\r\n", "\n"), "\n")
 	tokens := []Token{}
 	indents := []int{0}
+	expectingBlock := false
 
 	for lineIndex, line := range lines {
 		lineNumber := lineIndex + 1
@@ -74,23 +79,21 @@ func Lexer(source string) ([]Token, error) {
 		leading := line[:column-1]
 		content := strings.TrimLeft(line[column-1:], " \t")
 
-		if strings.TrimSpace(content) == "" || strings.HasPrefix(strings.TrimSpace(content), "#") {
-			if strings.HasPrefix(strings.TrimSpace(content), "#eas") {
-				// Magic header is ignored.
+		trimmedContent := strings.TrimSpace(content)
+		if trimmedContent == "" || strings.HasPrefix(trimmedContent, "#") {
+			if expectingBlock && strings.HasPrefix(trimmedContent, "#") {
+				indent := indentationWidth(leading)
+				if indent > indents[len(indents)-1] {
+					indents = append(indents, indent)
+					tokens = append(tokens, Token{Type: tokenIndent, Line: lineNumber, Column: 1})
+					expectingBlock = false
+				}
 			}
 			continue
 		}
 
-		indent := 0
-		usedTabs := false
-		for _, r := range leading {
-			if r == '\t' {
-				indent += 4 - (indent % 4)
-				usedTabs = true
-			} else {
-				indent++
-			}
-		}
+		indent := indentationWidth(leading)
+		usedTabs := strings.Contains(leading, "\t")
 		if usedTabs && strings.Contains(leading, " ") {
 			return nil, &LexerError{Line: lineNumber, Column: 1, Message: "tabs and spaces must not be mixed for indentation"}
 		}
@@ -110,11 +113,11 @@ func Lexer(source string) ([]Token, error) {
 
 		i := 0
 		for i < len(content) {
-			ch := rune(content[i])
-			col := i + 1
+			ch, size := utf8.DecodeRuneInString(content[i:])
+			col := utf8.RuneCountInString(leading) + utf8.RuneCountInString(content[:i]) + 1
 			switch ch {
 			case ' ', '\t':
-				i++
+				i += size
 			case '#':
 				i = len(content)
 			case '"', '\'':
@@ -124,7 +127,7 @@ func Lexer(source string) ([]Token, error) {
 				var value strings.Builder
 				closed := false
 				for i < len(content) {
-					r := rune(content[i])
+					r, size := utf8.DecodeRuneInString(content[i:])
 					if r == quote {
 						i++
 						closed = true
@@ -132,7 +135,7 @@ func Lexer(source string) ([]Token, error) {
 					}
 					if r == '\\' && i+1 < len(content) {
 						i++
-						next := rune(content[i])
+						next, nextSize := utf8.DecodeRuneInString(content[i:])
 						switch next {
 						case 'n':
 							value.WriteByte('\n')
@@ -147,11 +150,11 @@ func Lexer(source string) ([]Token, error) {
 						default:
 							value.WriteRune(next)
 						}
-						i++
+						i += nextSize
 						continue
 					}
 					value.WriteRune(r)
-					i++
+					i += size
 				}
 				if !closed {
 					return nil, &LexerError{Line: lineNumber, Column: startCol, Message: "unterminated string"}
@@ -169,8 +172,17 @@ func Lexer(source string) ([]Token, error) {
 			case ']':
 				tokens = append(tokens, Token{Type: tokenRightBracket, Literal: "]", Line: lineNumber, Column: col})
 				i++
+			case '{':
+				tokens = append(tokens, Token{Type: tokenLeftBrace, Literal: "{", Line: lineNumber, Column: col})
+				i++
+			case '}':
+				tokens = append(tokens, Token{Type: tokenRightBrace, Literal: "}", Line: lineNumber, Column: col})
+				i++
 			case ',':
 				tokens = append(tokens, Token{Type: tokenComma, Literal: ",", Line: lineNumber, Column: col})
+				i++
+			case ':':
+				tokens = append(tokens, Token{Type: tokenColon, Literal: ":", Line: lineNumber, Column: col})
 				i++
 			case '.':
 				tokens = append(tokens, Token{Type: tokenDot, Literal: ".", Line: lineNumber, Column: col})
@@ -231,13 +243,13 @@ func Lexer(source string) ([]Token, error) {
 			default:
 				if unicode.IsLetter(ch) || ch == '_' {
 					start := i
-					i++
+					i += size
 					for i < len(content) {
-						r := rune(content[i])
+						r, size := utf8.DecodeRuneInString(content[i:])
 						if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' {
 							break
 						}
-						i++
+						i += size
 					}
 					word := content[start:i]
 					switch word {
@@ -273,11 +285,38 @@ func Lexer(source string) ([]Token, error) {
 				return nil, &LexerError{Line: lineNumber, Column: col, Message: fmt.Sprintf("unexpected character %q", ch)}
 			}
 		}
-		tokens = append(tokens, Token{Type: tokenNewline, Literal: "\n", Line: lineNumber, Column: len(content) + 1})
+		tokens = append(tokens, Token{Type: tokenNewline, Literal: "\n", Line: lineNumber, Column: utf8.RuneCountInString(line) + 1})
+		expectingBlock = lineStartsBlock(content)
 	}
+
 	for i := len(indents) - 1; i > 0; i-- {
 		tokens = append(tokens, Token{Type: tokenDedent, Literal: "", Line: len(lines) + 1, Column: 1})
 	}
 	tokens = append(tokens, Token{Type: tokenEOF, Literal: "", Line: len(lines) + 1, Column: 1})
 	return tokens, nil
+}
+
+func indentationWidth(leading string) int {
+	indent := 0
+	for _, r := range leading {
+		if r == '\t' {
+			indent += 4 - (indent % 4)
+		} else {
+			indent++
+		}
+	}
+	return indent
+}
+
+func lineStartsBlock(content string) bool {
+	fields := strings.Fields(strings.TrimSpace(content))
+	if len(fields) == 0 {
+		return false
+	}
+	switch fields[0] {
+	case "fn", "when", "otherwise", "repeat", "for", "while", "try", "catch":
+		return true
+	default:
+		return false
+	}
 }

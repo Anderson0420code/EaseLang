@@ -34,17 +34,21 @@ output(result)
 - Dynamic values and `=` assignment
 - Indentation-based blocks
 - `when`, `otherwise when`, and `otherwise`
-- `repeat <count> times` and `for <name> in <list>`
+- `repeat <count> times`, `for <name> in <list>`, and `while`
 - Functions with `fn`, parameters, and `return`
 - Arithmetic, comparison, and `and` / `or` / `not`
-- Lists and zero-based indexing
+- Lists, map literals, and zero-based indexing
 - Lambdas: `(x) => expression`
 - Same-line pipelines with `|`
 - `try` / `catch`
-- `ask` input inference
+- Scoped blocks, `pass`, and comment-only empty blocks
+- `ask` input inference (leading-zero integers remain text)
+- Explicit `str(...)` and `int(...)` conversions; `+` accepts either two
+  numbers or two strings
 - Built-ins: `output`, `range`, `filter`, `map`, `mean`, `text.split`,
   `json.parse`, `random.int`, `math.round`, `file.read`, `file.write`,
   `file.exists`, `time.now`, `time.sleep`, and `Terminal.write`
 
 Tabs and spaces may not be mixed for indentation. `#eas` selects EASE mode;
-the separate EssayLang concept is not implemented.
+runtime errors report their source line and column. The separate EssayLang
+concept is not implemented.
