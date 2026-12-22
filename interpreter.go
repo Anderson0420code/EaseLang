@@ -139,15 +139,10 @@ func (i *Interpreter) installBuiltins() {
 		if len(args) > 0 {
 			fmt.Fprint(i.Writer, formatValue(args[0]))
 		}
-		text, err := i.bufReader.ReadString('\n')
-		if err != nil && len(text) == 0 {
-			if err != io.EOF {
-				return nil, err
-			}
-			return "", nil
+		text, err := i.readInputLine()
+		if err != nil {
+			return nil, err
 		}
-		text = strings.TrimSuffix(text, "\n")
-		text = strings.TrimSuffix(text, "\r")
 		return inferInput(text), nil
 	}})
 
@@ -502,6 +497,30 @@ func (i *Interpreter) installBuiltins() {
 			}
 			return nil, &RuntimeError{Message: "int expects a numeric value or integer text"}
 		}
+	}})
+	i.defineBuiltin("int.ask", &BuiltinFunction{Name: "int.ask", Fn: func(args []any) (any, error) {
+		prompt, err := typedAskPrompt(args, "int.ask")
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprint(i.Writer, prompt)
+		text, err := i.readInputLine()
+		if err != nil {
+			return nil, err
+		}
+		value, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+		if err != nil {
+			return nil, &RuntimeError{Message: fmt.Sprintf("int.ask could not parse %q as an integer", text)}
+		}
+		return value, nil
+	}})
+	i.defineBuiltin("str.ask", &BuiltinFunction{Name: "str.ask", Fn: func(args []any) (any, error) {
+		prompt, err := typedAskPrompt(args, "str.ask")
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprint(i.Writer, prompt)
+		return i.readInputLine()
 	}})
 	i.defineBuiltin("float", &BuiltinFunction{Name: "float", Fn: func(args []any) (any, error) {
 		if len(args) != 1 {
@@ -963,6 +982,27 @@ func (i *Interpreter) defineBuiltin(name string, builtin *BuiltinFunction) {
 		i.Globals.Define(namespace, members)
 	}
 	members[strings.Join(parts[1:], ".")] = builtin
+}
+
+func typedAskPrompt(args []any, name string) (string, error) {
+	if len(args) != 1 {
+		return "", &RuntimeError{Message: name + " expects one text prompt"}
+	}
+	prompt, ok := args[0].(string)
+	if !ok {
+		return "", &RuntimeError{Message: name + " prompt must be text"}
+	}
+	return prompt, nil
+}
+
+func (i *Interpreter) readInputLine() (string, error) {
+	text, err := i.bufReader.ReadString('\n')
+	if err != nil && err != io.EOF {
+		return "", err
+	}
+	text = strings.TrimSuffix(text, "\n")
+	text = strings.TrimSuffix(text, "\r")
+	return text, nil
 }
 
 func textTransform(args []any, transform func(string) string) (any, error) {
