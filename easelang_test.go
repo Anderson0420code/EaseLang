@@ -2,6 +2,7 @@ package easelang
 
 import (
 	"bytes"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -108,7 +109,251 @@ value = ask "Value:" + 1
 output(value)
 `
 	got := runEase(t, source, "4\n")
-	want := "modulo by zero\nValue:5\n"
+	want := "line 3, column 5: modulo by zero\nValue:5\n"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestAssignmentsRespectBlockScopeAndLoopVariables(t *testing.T) {
+	source := `#eas
+count = 0
+when true
+    count = count + 1
+    local = "inside"
+repeat 2 times
+    count = count + 1
+for item in [1, 2]
+    count = count + item
+loopItem = 99
+for loopItem in [1, 2]
+    pass
+output(count)
+output(loopItem)
+try
+    output(item)
+catch error
+    output("loop variable scoped")
+try
+    output(local)
+catch error
+    output("block variable scoped")
+`
+	got := runEase(t, source, "")
+	want := "6\n99\nloop variable scoped\nblock variable scoped\n"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestNamespacesMapsAndConversions(t *testing.T) {
+	source := `#eas
+data = {"name": "Ada", age: 37}
+parsed = json.parse("{\"ok\": true}")
+Terminal.write(data["name"], data.age, parsed["ok"])
+output(str(1) + str(2))
+output(int("007"))
+`
+	got := runEase(t, source, "")
+	want := "Ada 37 true\n12\n7\n"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestRandomIntHandlesFullInt64Range(t *testing.T) {
+	source := `#eas
+value = random.int(-9223372036854775808, 9223372036854775807)
+output(value)
+`
+	got := runEase(t, source, "")
+	value, err := strconv.ParseInt(strings.TrimSpace(got), 10, 64)
+	if err != nil {
+		t.Fatalf("random.int output %q is not an int64: %v", got, err)
+	}
+	if value < -1<<63 || value > 1<<63-1 {
+		t.Fatalf("random.int output out of int64 range: %d", value)
+	}
+}
+
+func TestRuntimeErrorsIncludeSourceLocation(t *testing.T) {
+	source := "#eas\nwhen true\n    output(missing)\n"
+	var output bytes.Buffer
+	err := Execute(source, strings.NewReader(""), &output)
+	if err == nil || !strings.Contains(err.Error(), "line 3, column 5: undefined variable") {
+		t.Fatalf("expected source location in runtime error, got %v", err)
+	}
+}
+
+func TestLexerColumnsIncludeIndentation(t *testing.T) {
+	_, err := Lexer("#eas\n    @\n")
+	if err == nil || !strings.Contains(err.Error(), "line 2, column 5") {
+		t.Fatalf("expected indented token column, got %v", err)
+	}
+}
+
+func TestForIteratesUnicodeStringsAndWhileRuns(t *testing.T) {
+	source := `#eas
+letters = ""
+for letter in "a界c"
+    letters = letters + letter
+count = 0
+while count < 3
+    count = count + 1
+output(letters, count)
+`
+	got := runEase(t, source, "")
+	want := "a界c 3\n"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestEmptyBlocksPassAndDuplicateParameters(t *testing.T) {
+	source := `#eas
+when true
+    # comment-only block
+fn empty()
+    pass
+empty()
+output("ok")
+`
+	if got := runEase(t, source, ""); got != "ok\n" {
+		t.Fatalf("got %q, want %q", got, "ok\n")
+	}
+	tokens, err := Lexer("#eas\nfn duplicate(a, a)\n    pass\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Parse(tokens); err == nil || !strings.Contains(err.Error(), "duplicate parameter") {
+		t.Fatalf("expected duplicate parameter error, got %v", err)
+	}
+}
+
+func TestAskPreservesLeadingZeroesAndPlusRequiresConsistentTypes(t *testing.T) {
+	if value := inferInput("007"); value != "007" {
+		t.Fatalf("inferInput(007) = %#v, want string", value)
+	}
+	if _, err := evaluateBinary("+", "a", int64(1)); err == nil {
+		t.Fatal("mixed text and number addition should fail")
+	}
+	if _, err := evaluateBinary("+", int64(1), "a"); err == nil {
+		t.Fatal("mixed number and text addition should fail")
+	}
+}
+
+func TestRuntimeStrongTyping(t *testing.T) {
+	if _, err := evaluateBinary("+", int64(1), float64(2)); err == nil {
+		t.Fatal("int and float addition should fail")
+	}
+	if _, err := evaluateBinary("+", "a", int64(1)); err == nil {
+		t.Fatal("text and int addition should fail")
+	}
+	if _, err := evaluateBinary("<", int64(1), float64(2)); err == nil {
+		t.Fatal("int and float comparison should fail")
+	}
+	if _, err := evaluateBinary("and", int64(1), true); err == nil {
+		t.Fatal("and should require bool operands")
+	}
+	equal, err := evaluateBinary("==", int64(1), float64(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if equal.(bool) {
+		t.Fatal("int and float should not be equal under strong typing")
+	}
+	value, err := evaluateBinary("+", float64(1.25), float64(2.5))
+	if err != nil || value.(float64) != 3.75 {
+		t.Fatalf("float addition = %#v, %v", value, err)
+	}
+	value, err = evaluateBinary("+", int64(1), int64(2))
+	if err != nil || value.(int64) != 3 {
+		t.Fatalf("int addition = %#v, %v", value, err)
+	}
+}
+
+func TestStrongTypingConditionsAndBuiltins(t *testing.T) {
+	source := `#eas
+try
+    when 1
+        output("bad")
+catch error
+    output(error)
+try
+    notValue = not 1
+catch error
+    output(error)
+try
+    output(bool("true"))
+catch error
+    output(error)
+try
+    output(1 + 2.5)
+catch error
+    output(error)
+`
+	got := runEase(t, source, "")
+	if !strings.Contains(got, "when condition must return bool") ||
+		!strings.Contains(got, "operator not expects a bool") ||
+		!strings.Contains(got, "bool expects a bool value") ||
+		!strings.Contains(got, "cannot mix int and float") {
+		t.Fatalf("unexpected strong-typing output %q", got)
+	}
+}
+
+func TestExpandedBuiltins(t *testing.T) {
+	source := `#eas
+output(len("界ab"))
+output(type(42), type("text"), type([1, 2]), type({"a": 1}))
+output(abs(-12), min([3, 1, 2]), max(4, 9, 2), sum([1, 2, 3]))
+output(float("3.5"), int("42"))
+output(text.upper("ease"), text.lower("EASE"), text.trim("  hi "))
+output(text.replace("a-b-a", "-", "_"), text.contains("ease", "as"), text.starts_with("ease", "ea"), text.ends_with("ease", "se"))
+output(text.join("-", [1, 2, 3]))
+output(math.sqrt(9), math.floor(3.8), math.ceil(3.1), math.abs(-4), math.pow(2, 8))
+items = list.append([1, 2], 3)
+output(items, list.reverse(items), list.contains(items, 2))
+mapping = {"b": 2, "a": 1}
+output(map.keys(mapping), map.values(mapping), map.has(mapping, "a"), map.has(mapping, "z"))
+output(json.stringify(mapping))
+output(random.choice([10, 20, 30]) >= 10)
+`
+	got := runEase(t, source, "")
+	wantLines := []string{
+		"3",
+		"int text list map",
+		"12 1 9 6",
+		"3.5 42",
+		"EASE ease hi",
+		"a_b_a true true true",
+		"1-2-3",
+		"3 3 4 4 256",
+		"[1, 2, 3] [3, 2, 1] true",
+		"[a, b] [1, 2] true false",
+		`{"a":1,"b":2}`,
+		"true",
+	}
+	want := strings.Join(wantLines, "\n") + "\n"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestAdditionalListAndMapBuiltins(t *testing.T) {
+	source := `#eas
+items = [5, 1, 3, 1, 2]
+sorted = list.sort(items)
+unique = list.unique(items)
+middle = list.slice(sorted, 1, 4)
+appended = list.append(items, 9)
+mapping = {"a": 1}
+updated = map.set(mapping, "b", 2)
+removed = map.remove(updated, "a")
+output(sorted, unique, middle, items, appended)
+output(map.get(mapping, "missing", 99), map.keys(removed), mapping["a"])
+`
+	got := runEase(t, source, "")
+	want := "[1, 1, 2, 3, 5] [5, 1, 3, 2] [1, 2, 3] [5, 1, 3, 1, 2] [5, 1, 3, 1, 2, 9]\n99 [b] 1\n"
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}

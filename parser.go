@@ -88,8 +88,14 @@ func (p *Parser) skipNewlines() {
 	}
 }
 
-func (p *Parser) parseStatement() (Statement, error) {
+func (p *Parser) parseStatement() (stmt Statement, parseErr error) {
 	p.skipNewlines()
+	start := p.current()
+	defer func() {
+		if stmt != nil {
+			stmt.(PositionSetter).SetPosition(SourcePosition{Line: start.Line, Column: start.Column})
+		}
+	}()
 	if p.check(tokenIdentifier) {
 		word := p.current().Literal
 		switch word {
@@ -101,8 +107,14 @@ func (p *Parser) parseStatement() (Statement, error) {
 			return p.parseRepeat()
 		case "for":
 			return p.parseFor()
+		case "while":
+			return p.parseWhile()
 		case "try":
 			return p.parseTry()
+		case "pass":
+			p.advance()
+			p.consumeLineEnd()
+			return &PassStatement{}, nil
 		case "return":
 			p.advance()
 			var value Expr
@@ -186,12 +198,17 @@ func (p *Parser) parseFunction() (Statement, error) {
 		return nil, err
 	}
 	params := []string{}
+	seen := make(map[string]bool)
 	if !p.check(tokenRightParen) {
 		for {
 			param, err := p.expect(tokenIdentifier, "expected parameter name")
 			if err != nil {
 				return nil, err
 			}
+			if seen[param.Literal] {
+				return nil, &ParserError{Line: param.Line, Column: param.Column, Message: fmt.Sprintf("duplicate parameter %q", param.Literal)}
+			}
+			seen[param.Literal] = true
 			params = append(params, param.Literal)
 			if !p.match(tokenComma) {
 				break
@@ -300,6 +317,22 @@ func (p *Parser) parseFor() (Statement, error) {
 		return nil, err
 	}
 	return &ForStatement{Name: name.Literal, Iterable: iterable, Body: body}, nil
+}
+
+func (p *Parser) parseWhile() (Statement, error) {
+	p.advance()
+	condition, err := p.parseExpression()
+	if err != nil {
+		return nil, err
+	}
+	if _, err = p.expect(tokenNewline, "expected newline after while condition"); err != nil {
+		return nil, err
+	}
+	body, err := p.parseBlock()
+	if err != nil {
+		return nil, err
+	}
+	return &WhileStatement{Condition: condition, Body: body}, nil
 }
 
 func (p *Parser) parseTry() (Statement, error) {
@@ -479,6 +512,10 @@ func (p *Parser) parseFactor() (Expr, error) {
 
 func (p *Parser) parseUnary() (Expr, error) {
 	if p.match(tokenMinus) {
+		if p.check(tokenNumber) && p.current().Literal == "9223372036854775808" {
+			p.advance()
+			return &LiteralExpr{Value: int64(-1 << 63)}, nil
+		}
 		right, err := p.parseUnary()
 		if err != nil {
 			return nil, err
@@ -552,7 +589,10 @@ func (p *Parser) parsePrimary() (Expr, error) {
 			return nil, &ParserError{Line: t.Line, Column: t.Column, Message: "invalid number"}
 		}
 		if !containsDot(t.Literal) {
-			n, _ := strconv.ParseInt(t.Literal, 10, 64)
+			n, err := strconv.ParseInt(t.Literal, 10, 64)
+			if err != nil {
+				return nil, &ParserError{Line: t.Line, Column: t.Column, Message: "integer is out of range"}
+			}
 			return &LiteralExpr{Value: n}, nil
 		}
 		n, _ := strconv.ParseFloat(t.Literal, 64)
@@ -604,13 +644,48 @@ func (p *Parser) parsePrimary() (Expr, error) {
 		}
 		return &ListExpr{Elements: elements}, nil
 	}
+	if p.match(tokenLeftBrace) {
+		entries := []MapEntry{}
+		if !p.check(tokenRightBrace) {
+			for {
+				var key Token
+				if p.check(tokenString, tokenIdentifier) {
+					key = p.advance()
+				} else {
+					t := p.current()
+					return nil, &ParserError{Line: t.Line, Column: t.Column, Message: "expected quoted or bare map key"}
+				}
+				if _, err := p.expect(tokenColon, "expected ':' after map key"); err != nil {
+					return nil, err
+				}
+				value, err := p.parseExpression()
+				if err != nil {
+					return nil, err
+				}
+				entries = append(entries, MapEntry{Key: key.Literal, Value: value})
+				if !p.match(tokenComma) {
+					break
+				}
+			}
+		}
+		if _, err := p.expect(tokenRightBrace, "expected '}' after map"); err != nil {
+			return nil, err
+		}
+		return &MapExpr{Entries: entries}, nil
+	}
 	if p.match(tokenLeftParen) {
 		if p.check(tokenIdentifier) || p.check(tokenRightParen) {
 			start := p.pos
 			params := []string{}
+			seen := make(map[string]bool)
 			if p.check(tokenIdentifier) {
 				for {
-					params = append(params, p.advance().Literal)
+					param := p.advance()
+					if seen[param.Literal] {
+						return nil, &ParserError{Line: param.Line, Column: param.Column, Message: fmt.Sprintf("duplicate parameter %q", param.Literal)}
+					}
+					seen[param.Literal] = true
+					params = append(params, param.Literal)
 					if !p.match(tokenComma) {
 						break
 					}
