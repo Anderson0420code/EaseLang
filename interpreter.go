@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"os"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -70,6 +71,12 @@ func (e *Environment) Set(name string, value any) bool {
 type BuiltinFunction struct {
 	Name string
 	Fn   func(args []any) (any, error)
+}
+
+type BuiltinNamespace struct {
+	Name     string
+	Callable callable
+	Members  map[string]any
 }
 
 type Function struct {
@@ -203,7 +210,11 @@ func (i *Interpreter) installBuiltins() {
 			if err != nil {
 				return nil, err
 			}
-			if truthy(keep) {
+			keepBool, ok := keep.(bool)
+			if !ok {
+				return nil, &RuntimeError{Message: "filter predicate must return bool"}
+			}
+			if keepBool {
 				result = append(result, item)
 			}
 		}
@@ -248,6 +259,9 @@ func (i *Interpreter) installBuiltins() {
 			if !ok {
 				return nil, &RuntimeError{Message: "mean expects numeric values"}
 			}
+			if easeTypeName(item) != easeTypeName(items[0]) {
+				return nil, &RuntimeError{Message: "mean expects values of one numeric type"}
+			}
 			total += n
 		}
 		return total / float64(len(items)), nil
@@ -286,6 +300,16 @@ func (i *Interpreter) installBuiltins() {
 		}
 		return normalizeJSON(value), nil
 	}})
+	i.defineBuiltin("json.stringify", &BuiltinFunction{Name: "json.stringify", Fn: func(args []any) (any, error) {
+		if len(args) != 1 {
+			return nil, &RuntimeError{Message: "json.stringify expects one value"}
+		}
+		data, err := json.Marshal(args[0])
+		if err != nil {
+			return nil, &RuntimeError{Message: err.Error()}
+		}
+		return string(data), nil
+	}})
 	i.defineBuiltin("math.round", &BuiltinFunction{Name: "math.round", Fn: func(args []any) (any, error) {
 		if len(args) == 0 || len(args) > 2 {
 			return nil, &RuntimeError{Message: "math.round expects a number and optional digits"}
@@ -322,6 +346,52 @@ func (i *Interpreter) installBuiltins() {
 		}
 		return new(big.Int).Add(lower, offset).Int64(), nil
 	}})
+	i.defineBuiltin("random.float", &BuiltinFunction{Name: "random.float", Fn: func(args []any) (any, error) {
+		min := 0.0
+		max := 1.0
+		if len(args) == 1 {
+			value, ok := numericFloat(args[0])
+			if !ok {
+				return nil, &RuntimeError{Message: "random.float maximum must be numeric"}
+			}
+			max = value
+			if max < min {
+				return nil, &RuntimeError{Message: "random.float range must be ordered"}
+			}
+		} else if len(args) == 2 {
+			minValue, minOK := numericFloat(args[0])
+			maxValue, maxOK := numericFloat(args[1])
+			if !minOK || !maxOK || minValue > maxValue {
+				return nil, &RuntimeError{Message: "random.float expects an ordered numeric range"}
+			}
+			if easeTypeName(args[0]) != easeTypeName(args[1]) {
+				return nil, &RuntimeError{Message: "random.float bounds must have the same numeric type"}
+			}
+			min, max = minValue, maxValue
+		} else if len(args) != 0 {
+			return nil, &RuntimeError{Message: "random.float expects zero to two arguments"}
+		}
+		sample, err := rand.Int(rand.Reader, big.NewInt(1<<53))
+		if err != nil {
+			return nil, &RuntimeError{Message: fmt.Sprintf("random.float failed: %v", err)}
+		}
+		unit := float64(sample.Int64()) / float64(1<<53)
+		return min + (max-min)*unit, nil
+	}})
+	i.defineBuiltin("random.choice", &BuiltinFunction{Name: "random.choice", Fn: func(args []any) (any, error) {
+		if len(args) != 1 {
+			return nil, &RuntimeError{Message: "random.choice expects a list"}
+		}
+		items, ok := toSlice(args[0])
+		if !ok || len(items) == 0 {
+			return nil, &RuntimeError{Message: "random.choice expects a non-empty list"}
+		}
+		index, err := rand.Int(rand.Reader, big.NewInt(int64(len(items))))
+		if err != nil {
+			return nil, &RuntimeError{Message: fmt.Sprintf("random.choice failed: %v", err)}
+		}
+		return items[index.Int64()], nil
+	}})
 	i.defineBuiltin("file.read", &BuiltinFunction{Name: "file.read", Fn: func(args []any) (any, error) {
 		if len(args) != 1 {
 			return nil, &RuntimeError{Message: "file.read expects a path"}
@@ -350,6 +420,24 @@ func (i *Interpreter) installBuiltins() {
 		}
 		return nil, nil
 	}})
+	i.defineBuiltin("file.append", &BuiltinFunction{Name: "file.append", Fn: func(args []any) (any, error) {
+		if len(args) != 2 {
+			return nil, &RuntimeError{Message: "file.append expects a path and text"}
+		}
+		path, ok := args[0].(string)
+		if !ok {
+			return nil, &RuntimeError{Message: "file.append path must be text"}
+		}
+		file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+		if err != nil {
+			return nil, &RuntimeError{Message: err.Error()}
+		}
+		defer file.Close()
+		if _, err := file.WriteString(formatValue(args[1])); err != nil {
+			return nil, &RuntimeError{Message: err.Error()}
+		}
+		return nil, nil
+	}})
 	i.defineBuiltin("file.exists", &BuiltinFunction{Name: "file.exists", Fn: func(args []any) (any, error) {
 		if len(args) != 1 {
 			return nil, &RuntimeError{Message: "file.exists expects a path"}
@@ -363,6 +451,12 @@ func (i *Interpreter) installBuiltins() {
 	}})
 	i.defineBuiltin("time.now", &BuiltinFunction{Name: "time.now", Fn: func(args []any) (any, error) {
 		return time.Now().Format(time.RFC3339), nil
+	}})
+	i.defineBuiltin("time.timestamp", &BuiltinFunction{Name: "time.timestamp", Fn: func(args []any) (any, error) {
+		if len(args) != 0 {
+			return nil, &RuntimeError{Message: "time.timestamp expects no arguments"}
+		}
+		return time.Now().Unix(), nil
 	}})
 	i.defineBuiltin("time.sleep", &BuiltinFunction{Name: "time.sleep", Fn: func(args []any) (any, error) {
 		if len(args) != 1 {
@@ -409,6 +503,436 @@ func (i *Interpreter) installBuiltins() {
 			return nil, &RuntimeError{Message: "int expects a numeric value or integer text"}
 		}
 	}})
+	i.defineBuiltin("float", &BuiltinFunction{Name: "float", Fn: func(args []any) (any, error) {
+		if len(args) != 1 {
+			return nil, &RuntimeError{Message: "float expects one value"}
+		}
+		switch value := args[0].(type) {
+		case string:
+			parsed, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+			if err != nil {
+				return nil, &RuntimeError{Message: fmt.Sprintf("cannot convert %q to float", value)}
+			}
+			return parsed, nil
+		default:
+			if n, ok := numericFloat(value); ok {
+				return n, nil
+			}
+			return nil, &RuntimeError{Message: "float expects a numeric value or numeric text"}
+		}
+	}})
+	i.defineBuiltin("bool", &BuiltinFunction{Name: "bool", Fn: func(args []any) (any, error) {
+		if len(args) != 1 {
+			return nil, &RuntimeError{Message: "bool expects one value"}
+		}
+		value, ok := args[0].(bool)
+		if !ok {
+			return nil, &RuntimeError{Message: "bool expects a bool value"}
+		}
+		return value, nil
+	}})
+	i.defineBuiltin("len", &BuiltinFunction{Name: "len", Fn: func(args []any) (any, error) {
+		if len(args) != 1 {
+			return nil, &RuntimeError{Message: "len expects one value"}
+		}
+		switch value := args[0].(type) {
+		case string:
+			return int64(len([]rune(value))), nil
+		case map[string]any:
+			return int64(len(value)), nil
+		default:
+			items, ok := toSlice(value)
+			if ok {
+				return int64(len(items)), nil
+			}
+			return nil, &RuntimeError{Message: "len expects text, a list, or a map"}
+		}
+	}})
+	i.defineBuiltin("type", &BuiltinFunction{Name: "type", Fn: func(args []any) (any, error) {
+		if len(args) != 1 {
+			return nil, &RuntimeError{Message: "type expects one value"}
+		}
+		return easeTypeName(args[0]), nil
+	}})
+	i.defineBuiltin("abs", &BuiltinFunction{Name: "abs", Fn: func(args []any) (any, error) {
+		if len(args) != 1 {
+			return nil, &RuntimeError{Message: "abs expects one number"}
+		}
+		n, ok := numericFloat(args[0])
+		if !ok {
+			return nil, &RuntimeError{Message: "abs expects a number"}
+		}
+		n = math.Abs(n)
+		if integer, ok := numericInt(args[0]); ok {
+			if integer >= 0 {
+				return integer, nil
+			}
+			if integer == math.MinInt64 {
+				return n, nil
+			}
+			return -integer, nil
+		}
+		return n, nil
+	}})
+	i.defineBuiltin("min", &BuiltinFunction{Name: "min", Fn: aggregateNumberFunction("min")})
+	i.defineBuiltin("max", &BuiltinFunction{Name: "max", Fn: aggregateNumberFunction("max")})
+	i.defineBuiltin("sum", &BuiltinFunction{Name: "sum", Fn: func(args []any) (any, error) {
+		items, err := aggregateItems(args)
+		if err != nil {
+			return nil, err
+		}
+		total := int64(0)
+		allInts := true
+		floatTotal := 0.0
+		for _, item := range items {
+			n, ok := numericFloat(item)
+			if !ok {
+				return nil, &RuntimeError{Message: "sum expects numeric values"}
+			}
+			if easeTypeName(item) != easeTypeName(items[0]) {
+				return nil, &RuntimeError{Message: "sum expects values of one numeric type"}
+			}
+			floatTotal += n
+			if integer, isInt := numericInt(item); isInt {
+				total += integer
+			} else {
+				allInts = false
+			}
+		}
+		if allInts {
+			return total, nil
+		}
+		return floatTotal, nil
+	}})
+	i.defineBuiltin("text.upper", &BuiltinFunction{Name: "text.upper", Fn: func(args []any) (any, error) {
+		return textTransform(args, strings.ToUpper)
+	}})
+	i.defineBuiltin("text.lower", &BuiltinFunction{Name: "text.lower", Fn: func(args []any) (any, error) {
+		return textTransform(args, strings.ToLower)
+	}})
+	i.defineBuiltin("text.trim", &BuiltinFunction{Name: "text.trim", Fn: func(args []any) (any, error) {
+		return textTransform(args, strings.TrimSpace)
+	}})
+	i.defineBuiltin("text.replace", &BuiltinFunction{Name: "text.replace", Fn: func(args []any) (any, error) {
+		if len(args) != 3 {
+			return nil, &RuntimeError{Message: "text.replace expects text, old text, and new text"}
+		}
+		text, ok := args[0].(string)
+		if !ok {
+			return nil, &RuntimeError{Message: "text.replace expects text"}
+		}
+		old, ok := args[1].(string)
+		if !ok {
+			return nil, &RuntimeError{Message: "text.replace old value must be text"}
+		}
+		replacement, ok := args[2].(string)
+		if !ok {
+			return nil, &RuntimeError{Message: "text.replace new value must be text"}
+		}
+		return strings.ReplaceAll(text, old, replacement), nil
+	}})
+	i.defineBuiltin("text.contains", &BuiltinFunction{Name: "text.contains", Fn: func(args []any) (any, error) {
+		if len(args) != 2 {
+			return nil, &RuntimeError{Message: "text.contains expects text and a substring"}
+		}
+		text, textOK := args[0].(string)
+		substring, substringOK := args[1].(string)
+		if !textOK || !substringOK {
+			return nil, &RuntimeError{Message: "text.contains expects text values"}
+		}
+		return strings.Contains(text, substring), nil
+	}})
+	i.defineBuiltin("text.starts_with", &BuiltinFunction{Name: "text.starts_with", Fn: func(args []any) (any, error) {
+		if len(args) != 2 {
+			return nil, &RuntimeError{Message: "text.starts_with expects text and a prefix"}
+		}
+		text, textOK := args[0].(string)
+		prefix, prefixOK := args[1].(string)
+		if !textOK || !prefixOK {
+			return nil, &RuntimeError{Message: "text.starts_with expects text values"}
+		}
+		return strings.HasPrefix(text, prefix), nil
+	}})
+	i.defineBuiltin("text.ends_with", &BuiltinFunction{Name: "text.ends_with", Fn: func(args []any) (any, error) {
+		if len(args) != 2 {
+			return nil, &RuntimeError{Message: "text.ends_with expects text and a suffix"}
+		}
+		text, textOK := args[0].(string)
+		suffix, suffixOK := args[1].(string)
+		if !textOK || !suffixOK {
+			return nil, &RuntimeError{Message: "text.ends_with expects text values"}
+		}
+		return strings.HasSuffix(text, suffix), nil
+	}})
+	i.defineBuiltin("text.join", &BuiltinFunction{Name: "text.join", Fn: func(args []any) (any, error) {
+		if len(args) != 2 {
+			return nil, &RuntimeError{Message: "text.join expects a separator and a list"}
+		}
+		separator, ok := args[0].(string)
+		if !ok {
+			return nil, &RuntimeError{Message: "text.join separator must be text"}
+		}
+		items, ok := toSlice(args[1])
+		if !ok {
+			return nil, &RuntimeError{Message: "text.join expects a list"}
+		}
+		parts := make([]string, len(items))
+		for n, item := range items {
+			parts[n] = formatValue(item)
+		}
+		return strings.Join(parts, separator), nil
+	}})
+	i.defineBuiltin("math.sqrt", &BuiltinFunction{Name: "math.sqrt", Fn: unaryMathFunction("sqrt")})
+	i.defineBuiltin("math.floor", &BuiltinFunction{Name: "math.floor", Fn: unaryMathFunction("floor")})
+	i.defineBuiltin("math.ceil", &BuiltinFunction{Name: "math.ceil", Fn: unaryMathFunction("ceil")})
+	i.defineBuiltin("math.abs", &BuiltinFunction{Name: "math.abs", Fn: unaryMathFunction("abs")})
+	i.defineBuiltin("math.pow", &BuiltinFunction{Name: "math.pow", Fn: func(args []any) (any, error) {
+		if len(args) != 2 {
+			return nil, &RuntimeError{Message: "math.pow expects base and exponent"}
+		}
+		base, baseOK := numericFloat(args[0])
+		exponent, exponentOK := numericFloat(args[1])
+		if !baseOK || !exponentOK {
+			return nil, &RuntimeError{Message: "math.pow expects numeric values"}
+		}
+		return math.Pow(base, exponent), nil
+	}})
+	i.defineBuiltin("list.append", &BuiltinFunction{Name: "list.append", Fn: func(args []any) (any, error) {
+		if len(args) != 2 {
+			return nil, &RuntimeError{Message: "list.append expects a list and value"}
+		}
+		items, ok := toSlice(args[0])
+		if !ok {
+			return nil, &RuntimeError{Message: "list.append expects a list"}
+		}
+		items = append([]any(nil), items...)
+		items = append(items, args[1])
+		return items, nil
+	}})
+	i.defineBuiltin("list.pop", &BuiltinFunction{Name: "list.pop", Fn: func(args []any) (any, error) {
+		if len(args) < 1 || len(args) > 2 {
+			return nil, &RuntimeError{Message: "list.pop expects a list and optional index"}
+		}
+		items, ok := toSlice(args[0])
+		if !ok {
+			return nil, &RuntimeError{Message: "list.pop expects a list"}
+		}
+		index := int64(len(items) - 1)
+		if len(args) == 2 {
+			index, ok = numericInt(args[1])
+			if !ok {
+				return nil, &RuntimeError{Message: "list.pop index must be an integer"}
+			}
+		}
+		if len(items) == 0 || index < 0 || index >= int64(len(items)) {
+			return nil, &RuntimeError{Message: "list.pop index out of bounds"}
+		}
+		return items[index], nil
+	}})
+	i.defineBuiltin("list.contains", &BuiltinFunction{Name: "list.contains", Fn: func(args []any) (any, error) {
+		if len(args) != 2 {
+			return nil, &RuntimeError{Message: "list.contains expects a list and value"}
+		}
+		items, ok := toSlice(args[0])
+		if !ok {
+			return nil, &RuntimeError{Message: "list.contains expects a list"}
+		}
+		for _, item := range items {
+			if reflect.DeepEqual(item, args[1]) {
+				return true, nil
+			}
+		}
+		return false, nil
+	}})
+	i.defineBuiltin("list.reverse", &BuiltinFunction{Name: "list.reverse", Fn: func(args []any) (any, error) {
+		if len(args) != 1 {
+			return nil, &RuntimeError{Message: "list.reverse expects a list"}
+		}
+		items, ok := toSlice(args[0])
+		if !ok {
+			return nil, &RuntimeError{Message: "list.reverse expects a list"}
+		}
+		result := make([]any, len(items))
+		for n := range items {
+			result[n] = items[len(items)-1-n]
+		}
+		return result, nil
+	}})
+	i.defineBuiltin("list.slice", &BuiltinFunction{Name: "list.slice", Fn: func(args []any) (any, error) {
+		if len(args) < 2 || len(args) > 3 {
+			return nil, &RuntimeError{Message: "list.slice expects a list, start, and optional end"}
+		}
+		items, ok := toSlice(args[0])
+		if !ok {
+			return nil, &RuntimeError{Message: "list.slice expects a list"}
+		}
+		start, ok := numericInt(args[1])
+		if !ok {
+			return nil, &RuntimeError{Message: "list.slice start must be an integer"}
+		}
+		end := int64(len(items))
+		if len(args) == 3 {
+			end, ok = numericInt(args[2])
+			if !ok {
+				return nil, &RuntimeError{Message: "list.slice end must be an integer"}
+			}
+		}
+		length := int64(len(items))
+		if start < 0 {
+			start += length
+		}
+		if end < 0 {
+			end += length
+		}
+		if start < 0 || end < start || end > length || start > length {
+			return nil, &RuntimeError{Message: "list.slice indices out of bounds"}
+		}
+		result := make([]any, end-start)
+		copy(result, items[start:end])
+		return result, nil
+	}})
+	i.defineBuiltin("list.sort", &BuiltinFunction{Name: "list.sort", Fn: func(args []any) (any, error) {
+		if len(args) != 1 {
+			return nil, &RuntimeError{Message: "list.sort expects one list"}
+		}
+		items, ok := toSlice(args[0])
+		if !ok {
+			return nil, &RuntimeError{Message: "list.sort expects a list"}
+		}
+		result := append([]any(nil), items...)
+		if len(result) == 0 {
+			return result, nil
+		}
+		typeName := easeTypeName(result[0])
+		if typeName != "int" && typeName != "float" && typeName != "text" {
+			return nil, &RuntimeError{Message: "list.sort supports only int, float, or text values"}
+		}
+		for _, item := range result[1:] {
+			if easeTypeName(item) != typeName {
+				return nil, &RuntimeError{Message: "list.sort requires items of one type"}
+			}
+		}
+		switch typeName {
+		case "int":
+			sort.SliceStable(result, func(a, b int) bool {
+				left, _ := numericInt(result[a])
+				right, _ := numericInt(result[b])
+				return left < right
+			})
+		case "float":
+			sort.SliceStable(result, func(a, b int) bool {
+				left, _ := numericFloat(result[a])
+				right, _ := numericFloat(result[b])
+				return left < right
+			})
+		case "text":
+			sort.SliceStable(result, func(a, b int) bool {
+				return result[a].(string) < result[b].(string)
+			})
+		default:
+			return nil, &RuntimeError{Message: "list.sort supports only int, float, or text values"}
+		}
+		return result, nil
+	}})
+	i.defineBuiltin("list.unique", &BuiltinFunction{Name: "list.unique", Fn: func(args []any) (any, error) {
+		if len(args) != 1 {
+			return nil, &RuntimeError{Message: "list.unique expects one list"}
+		}
+		items, ok := toSlice(args[0])
+		if !ok {
+			return nil, &RuntimeError{Message: "list.unique expects a list"}
+		}
+		result := make([]any, 0, len(items))
+		for _, item := range items {
+			seen := false
+			for _, existing := range result {
+				if reflect.DeepEqual(existing, item) {
+					seen = true
+					break
+				}
+			}
+			if !seen {
+				result = append(result, item)
+			}
+		}
+		return result, nil
+	}})
+	i.defineBuiltin("map.keys", &BuiltinFunction{Name: "map.keys", Fn: mapKeysOrValues("keys")})
+	i.defineBuiltin("map.values", &BuiltinFunction{Name: "map.values", Fn: mapKeysOrValues("values")})
+	i.defineBuiltin("map.get", &BuiltinFunction{Name: "map.get", Fn: func(args []any) (any, error) {
+		if len(args) < 2 || len(args) > 3 {
+			return nil, &RuntimeError{Message: "map.get expects a map, key, and optional default"}
+		}
+		mapping, ok := args[0].(map[string]any)
+		if !ok {
+			return nil, &RuntimeError{Message: "map.get expects a map"}
+		}
+		key, ok := args[1].(string)
+		if !ok {
+			return nil, &RuntimeError{Message: "map key must be text"}
+		}
+		if value, found := mapping[key]; found {
+			return value, nil
+		}
+		if len(args) == 3 {
+			return args[2], nil
+		}
+		return nil, &RuntimeError{Message: fmt.Sprintf("unknown key %q", key)}
+	}})
+	i.defineBuiltin("map.has", &BuiltinFunction{Name: "map.has", Fn: func(args []any) (any, error) {
+		if len(args) != 2 {
+			return nil, &RuntimeError{Message: "map.has expects a map and key"}
+		}
+		mapping, ok := args[0].(map[string]any)
+		if !ok {
+			return nil, &RuntimeError{Message: "map.has expects a map"}
+		}
+		key, ok := args[1].(string)
+		if !ok {
+			return nil, &RuntimeError{Message: "map key must be text"}
+		}
+		_, exists := mapping[key]
+		return exists, nil
+	}})
+	i.defineBuiltin("map.set", &BuiltinFunction{Name: "map.set", Fn: func(args []any) (any, error) {
+		if len(args) != 3 {
+			return nil, &RuntimeError{Message: "map.set expects a map, key, and value"}
+		}
+		mapping, ok := args[0].(map[string]any)
+		if !ok {
+			return nil, &RuntimeError{Message: "map.set expects a map"}
+		}
+		key, ok := args[1].(string)
+		if !ok {
+			return nil, &RuntimeError{Message: "map key must be text"}
+		}
+		result := make(map[string]any, len(mapping)+1)
+		for existingKey, value := range mapping {
+			result[existingKey] = value
+		}
+		result[key] = args[2]
+		return result, nil
+	}})
+	i.defineBuiltin("map.remove", &BuiltinFunction{Name: "map.remove", Fn: func(args []any) (any, error) {
+		if len(args) != 2 {
+			return nil, &RuntimeError{Message: "map.remove expects a map and key"}
+		}
+		mapping, ok := args[0].(map[string]any)
+		if !ok {
+			return nil, &RuntimeError{Message: "map.remove expects a map"}
+		}
+		key, ok := args[1].(string)
+		if !ok {
+			return nil, &RuntimeError{Message: "map key must be text"}
+		}
+		result := make(map[string]any, len(mapping))
+		for existingKey, value := range mapping {
+			if existingKey != key {
+				result[existingKey] = value
+			}
+		}
+		return result, nil
+	}})
 }
 
 func (i *Interpreter) defineBuiltin(name string, builtin *BuiltinFunction) {
@@ -420,16 +944,171 @@ func (i *Interpreter) defineBuiltin(name string, builtin *BuiltinFunction) {
 	namespace := parts[0]
 	value, ok := i.Globals.Get(namespace)
 	var members map[string]any
-	if ok {
-		members, ok = value.(map[string]any)
-		if !ok {
+	switch namespaceValue := value.(type) {
+	case map[string]any:
+		members = namespaceValue
+	case *BuiltinNamespace:
+		members = namespaceValue.Members
+	case *BuiltinFunction:
+		members = make(map[string]any)
+		i.Globals.Set(namespace, &BuiltinNamespace{Name: namespace, Callable: namespaceValue, Members: members})
+	case callable:
+		members = make(map[string]any)
+		i.Globals.Set(namespace, &BuiltinNamespace{Name: namespace, Callable: namespaceValue, Members: members})
+	default:
+		if ok {
 			panic(fmt.Sprintf("built-in namespace %q conflicts with an existing value", namespace))
 		}
-	} else {
 		members = make(map[string]any)
 		i.Globals.Define(namespace, members)
 	}
 	members[strings.Join(parts[1:], ".")] = builtin
+}
+
+func textTransform(args []any, transform func(string) string) (any, error) {
+	if len(args) != 1 {
+		return nil, &RuntimeError{Message: "text transform expects one text value"}
+	}
+	text, ok := args[0].(string)
+	if !ok {
+		return nil, &RuntimeError{Message: "text transform expects text"}
+	}
+	return transform(text), nil
+}
+
+func unaryMathFunction(operation string) func([]any) (any, error) {
+	return func(args []any) (any, error) {
+		if len(args) != 1 {
+			return nil, &RuntimeError{Message: "math." + operation + " expects one number"}
+		}
+		n, ok := numericFloat(args[0])
+		if !ok {
+			return nil, &RuntimeError{Message: "math." + operation + " expects a number"}
+		}
+		switch operation {
+		case "sqrt":
+			if n < 0 {
+				return nil, &RuntimeError{Message: "math.sqrt expects a non-negative number"}
+			}
+			return math.Sqrt(n), nil
+		case "floor":
+			return math.Floor(n), nil
+		case "ceil":
+			return math.Ceil(n), nil
+		case "abs":
+			return math.Abs(n), nil
+		default:
+			return nil, &RuntimeError{Message: "unknown math operation"}
+		}
+	}
+}
+
+func mapKeysOrValues(mode string) func([]any) (any, error) {
+	return func(args []any) (any, error) {
+		if len(args) != 1 {
+			return nil, &RuntimeError{Message: "map." + mode + " expects a map"}
+		}
+		mapping, ok := args[0].(map[string]any)
+		if !ok {
+			return nil, &RuntimeError{Message: "map." + mode + " expects a map"}
+		}
+		keys := make([]string, 0, len(mapping))
+		for key := range mapping {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		result := make([]any, len(keys))
+		for n, key := range keys {
+			if mode == "keys" {
+				result[n] = key
+			} else {
+				result[n] = mapping[key]
+			}
+		}
+		return result, nil
+	}
+}
+
+func easeTypeName(value any) string {
+	switch value.(type) {
+	case nil:
+		return "null"
+	case bool:
+		return "bool"
+	case int, int32, int64:
+		return "int"
+	case float32, float64:
+		return "float"
+	case string:
+		return "text"
+	case []any, []string, []int64:
+		return "list"
+	case map[string]any:
+		return "map"
+	case callable:
+		return "function"
+	default:
+		rv := reflect.ValueOf(value)
+		if rv.IsValid() && (rv.Kind() == reflect.Array || rv.Kind() == reflect.Slice) {
+			return "list"
+		}
+		return "object"
+	}
+}
+
+func aggregateItems(args []any) ([]any, error) {
+	if len(args) == 1 {
+		if items, ok := toSlice(args[0]); ok {
+			return items, nil
+		}
+	}
+	return args, nil
+}
+
+func aggregateNumberFunction(mode string) func([]any) (any, error) {
+	return func(args []any) (any, error) {
+		items, err := aggregateItems(args)
+		if err != nil {
+			return nil, err
+		}
+		if len(items) == 0 {
+			return nil, &RuntimeError{Message: mode + " expects at least one number"}
+		}
+		allInts := true
+		var intResult int64
+		var floatResult float64
+		for n, item := range items {
+			f, ok := numericFloat(item)
+			if !ok {
+				return nil, &RuntimeError{Message: mode + " expects numeric values"}
+			}
+			if easeTypeName(item) != easeTypeName(items[0]) {
+				return nil, &RuntimeError{Message: mode + " expects values of one numeric type"}
+			}
+			integer, isInt := numericInt(item)
+			if !isInt {
+				allInts = false
+			}
+			if n == 0 {
+				intResult = integer
+				floatResult = f
+			} else {
+				if mode == "min" {
+					if f < floatResult {
+						floatResult = f
+						intResult = integer
+					}
+				} else if f > floatResult {
+					floatResult = f
+					intResult = integer
+				}
+			}
+		}
+		if allInts {
+			return intResult, nil
+		}
+		return floatResult, nil
+	}
 }
 
 type callable interface {
@@ -441,6 +1120,13 @@ func (f *BuiltinFunction) Call(args []any) (any, error) {
 		return nil, &RuntimeError{Message: "built-in namespace cannot be called"}
 	}
 	return f.Fn(args)
+}
+
+func (n *BuiltinNamespace) Call(args []any) (any, error) {
+	if n.Callable == nil {
+		return nil, &RuntimeError{Message: "namespace " + n.Name + " is not callable"}
+	}
+	return n.Callable.Call(args)
 }
 
 func (f *Function) Call(args []any) (any, error) {
@@ -543,7 +1229,11 @@ func (i *Interpreter) executeStatement(stmt Statement, env *Environment) (any, e
 			if err != nil {
 				return nil, err
 			}
-			if truthy(condition) {
+			conditionBool, ok := condition.(bool)
+			if !ok {
+				return nil, &RuntimeError{Message: "when condition must return bool"}
+			}
+			if conditionBool {
 				return i.executeBlock(branch.Body, NewEnvironment(env))
 			}
 		}
@@ -600,7 +1290,11 @@ func (i *Interpreter) executeStatement(stmt Statement, env *Environment) (any, e
 			if err != nil {
 				return nil, err
 			}
-			if !truthy(condition) {
+			conditionBool, ok := condition.(bool)
+			if !ok {
+				return nil, &RuntimeError{Message: "while condition must return bool"}
+			}
+			if !conditionBool {
 				break
 			}
 			result, err := i.executeBlock(s.Body, NewEnvironment(env))
@@ -667,7 +1361,14 @@ func (i *Interpreter) evaluate(expr Expr, env *Environment) (any, error) {
 			return nil, err
 		}
 		if e.Op == "not" {
-			return !truthy(right), nil
+			value, ok := right.(bool)
+			if !ok {
+				return nil, &RuntimeError{Message: "operator not expects a bool"}
+			}
+			return !value, nil
+		}
+		if integer, ok := numericInt(right); ok {
+			return -integer, nil
 		}
 		n, ok := numericFloat(right)
 		if !ok {
@@ -708,6 +1409,12 @@ func (i *Interpreter) evaluate(expr Expr, env *Environment) (any, error) {
 		}
 		if members, ok := object.(map[string]any); ok {
 			value, found := members[e.Property]
+			if found {
+				return value, nil
+			}
+		}
+		if namespace, ok := object.(*BuiltinNamespace); ok {
+			value, found := namespace.Members[e.Property]
 			if found {
 				return value, nil
 			}
@@ -776,31 +1483,38 @@ func (i *Interpreter) evaluate(expr Expr, env *Environment) (any, error) {
 func evaluateBinary(op string, left, right any) (any, error) {
 	switch op {
 	case "==":
+		if easeTypeName(left) != easeTypeName(right) {
+			return false, nil
+		}
 		return reflect.DeepEqual(left, right), nil
 	case "!=":
+		if easeTypeName(left) != easeTypeName(right) {
+			return true, nil
+		}
 		return !reflect.DeepEqual(left, right), nil
 	case "and":
-		return truthy(left) && truthy(right), nil
-	case "or":
-		return truthy(left) || truthy(right), nil
-	case "<", "<=", ">", ">=":
-		a, aOk := numericFloat(left)
-		b, bOk := numericFloat(right)
-		if aOk && bOk {
-			switch op {
-			case "<":
-				return a < b, nil
-			case "<=":
-				return a <= b, nil
-			case ">":
-				return a > b, nil
-			case ">=":
-				return a >= b, nil
-			}
+		if _, ok := left.(bool); !ok {
+			return nil, &RuntimeError{Message: "operator and expects bool values"}
 		}
+		if _, ok := right.(bool); !ok {
+			return nil, &RuntimeError{Message: "operator and expects bool values"}
+		}
+		return left.(bool) && right.(bool), nil
+	case "or":
+		if _, ok := left.(bool); !ok {
+			return nil, &RuntimeError{Message: "operator or expects bool values"}
+		}
+		if _, ok := right.(bool); !ok {
+			return nil, &RuntimeError{Message: "operator or expects bool values"}
+		}
+		return left.(bool) || right.(bool), nil
+	case "<", "<=", ">", ">=":
 		as, aString := left.(string)
 		bs, bString := right.(string)
-		if aString && bString {
+		if aString || bString {
+			if !aString || !bString {
+				return nil, &RuntimeError{Message: fmt.Sprintf("operator %s cannot compare text and a non-text value", op)}
+			}
 			switch op {
 			case "<":
 				return as < bs, nil
@@ -810,6 +1524,23 @@ func evaluateBinary(op string, left, right any) (any, error) {
 				return as > bs, nil
 			case ">=":
 				return as >= bs, nil
+			}
+		}
+		a, aOK := numericFloat(left)
+		b, bOK := numericFloat(right)
+		if aOK && bOK {
+			if easeTypeName(left) != easeTypeName(right) {
+				return nil, &RuntimeError{Message: fmt.Sprintf("operator %s cannot compare int and float; use float() or int()", op)}
+			}
+			switch op {
+			case "<":
+				return a < b, nil
+			case "<=":
+				return a <= b, nil
+			case ">":
+				return a > b, nil
+			case ">=":
+				return a >= b, nil
 			}
 		}
 		return nil, &RuntimeError{Message: fmt.Sprintf("operator %s cannot compare these values", op)}
@@ -824,12 +1555,23 @@ func evaluateBinary(op string, left, right any) (any, error) {
 		if _, rightString := right.(string); rightString {
 			return nil, &RuntimeError{Message: "operator + cannot mix text and numbers; use str() for explicit conversion"}
 		}
+		if easeTypeName(left) != easeTypeName(right) {
+			return nil, &RuntimeError{Message: "operator + cannot mix int and float; use float() or int()"}
+		}
+		ai, aInt := numericInt(left)
+		bi, bInt := numericInt(right)
+		if aInt && bInt {
+			return ai + bi, nil
+		}
 		a, aOk := numericFloat(left)
 		b, bOk := numericFloat(right)
 		if aOk && bOk {
-			return promoteNumber(a, b, "+", left, right)
+			return a + b, nil
 		}
 	case "-", "*", "/", "%":
+		if easeTypeName(left) != easeTypeName(right) {
+			return nil, &RuntimeError{Message: fmt.Sprintf("operator %s cannot mix int and float; use float() or int()", op)}
+		}
 		a, aOk := numericFloat(left)
 		b, bOk := numericFloat(right)
 		if !aOk || !bOk {
@@ -837,9 +1579,19 @@ func evaluateBinary(op string, left, right any) (any, error) {
 		}
 		switch op {
 		case "-":
-			return promoteNumber(a, b, "-", left, right)
+			if ai, aInt := numericInt(left); aInt {
+				if bi, bInt := numericInt(right); bInt {
+					return ai - bi, nil
+				}
+			}
+			return a - b, nil
 		case "*":
-			return promoteNumber(a, b, "*", left, right)
+			if ai, aInt := numericInt(left); aInt {
+				if bi, bInt := numericInt(right); bInt {
+					return ai * bi, nil
+				}
+			}
+			return a * b, nil
 		case "/":
 			if b == 0 {
 				return nil, &RuntimeError{Message: "division by zero"}
@@ -887,15 +1639,6 @@ func numericInt(value any) (int64, bool) {
 		return int64(n), true
 	case int64:
 		return n, true
-	case float64:
-		if n == math.Trunc(n) {
-			return int64(n), true
-		}
-	case float32:
-		f := float64(n)
-		if f == math.Trunc(f) {
-			return int64(f), true
-		}
 	}
 	return 0, false
 }
