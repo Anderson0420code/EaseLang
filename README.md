@@ -107,6 +107,24 @@ input such as `007` remains text.
 | File | `file.read(path)`, `file.write(path, value)`, `file.append(path, value)`, `file.exists(path)` | Read, replace, append, or test a file |
 | Time | `time.now()`, `time.timestamp()`, `time.sleep(seconds)` | Current RFC3339 time, Unix seconds, or sleep |
 
+### Typed input example
+
+Use `int.ask(prompt)` when the response must be an integer and `str.ask(prompt)`
+when it must remain text. Both functions require a text prompt and read one line:
+
+```python
+#eas
+age = int.ask("Age: ")
+name = str.ask("Name: ")
+output("Hello, " + name)
+output("Next year you will be " + str(age + 1))
+```
+
+`int.ask` accepts integer input such as `007` (as the number `7`) and raises a
+catchable runtime error for non-integer input. `str.ask` returns the entered
+text unchanged apart from the line ending. The untyped `ask(prompt)` remains
+available when automatic inference is desired.
+
 Standard library functions are available in the Go interpreter. `#py`,
 Python runtime integration, graphics, networking, and hardware APIs are not
 implemented by this interpreter yet. EssayLang remains a separate concept.
