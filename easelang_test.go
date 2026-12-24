@@ -408,3 +408,21 @@ func TestLexerRejectsMixedIndentation(t *testing.T) {
 		t.Fatal("Lexer() should reject mixed tabs and spaces")
 	}
 }
+
+func TestIntegerModuloShortCircuitAndTimeNowArity(t *testing.T) {
+	source := `#eas
+output(type(10 % 3), (10 % 3) + 1)
+output(type(5.5 % 2.0), 5.5 % 2.0)
+output(false and (1 / 0 == 0), true or (1 / 0 == 0))
+try
+    time.now(1)
+catch err
+    output(err)
+`
+	got := runEase(t, source, "")
+	want := "int 2\nfloat 1.5\nfalse true\nline 6, column 5: time.now expects no arguments\n"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+

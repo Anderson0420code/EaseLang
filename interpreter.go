@@ -445,6 +445,9 @@ func (i *Interpreter) installBuiltins() {
 		return err == nil, nil
 	}})
 	i.defineBuiltin("time.now", &BuiltinFunction{Name: "time.now", Fn: func(args []any) (any, error) {
+		if len(args) != 0 {
+			return nil, &RuntimeError{Message: "time.now expects no arguments"}
+		}
 		return time.Now().Format(time.RFC3339), nil
 	}})
 	i.defineBuiltin("time.timestamp", &BuiltinFunction{Name: "time.timestamp", Fn: func(args []any) (any, error) {
@@ -1420,6 +1423,23 @@ func (i *Interpreter) evaluate(expr Expr, env *Environment) (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if e.Op == "and" {
+			leftBool, ok := left.(bool)
+			if !ok {
+				return nil, &RuntimeError{Message: "operator and expects bool values"}
+			}
+			if !leftBool {
+				return false, nil
+			}
+		} else if e.Op == "or" {
+			leftBool, ok := left.(bool)
+			if !ok {
+				return nil, &RuntimeError{Message: "operator or expects bool values"}
+			}
+			if leftBool {
+				return true, nil
+			}
+		}
 		right, err := i.evaluate(e.Right, env)
 		if err != nil {
 			return nil, err
@@ -1640,6 +1660,11 @@ func evaluateBinary(op string, left, right any) (any, error) {
 		case "%":
 			if b == 0 {
 				return nil, &RuntimeError{Message: "modulo by zero"}
+			}
+			if ai, aInt := numericInt(left); aInt {
+				if bi, bInt := numericInt(right); bInt {
+					return ai % bi, nil
+				}
 			}
 			return math.Mod(a, b), nil
 		}
