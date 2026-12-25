@@ -955,6 +955,493 @@ func (i *Interpreter) installBuiltins() {
 		}
 		return result, nil
 	}})
+	i.defineBuiltin("reduce", &BuiltinFunction{Name: "reduce", Fn: func(args []any) (any, error) {
+		if len(args) < 2 || len(args) > 3 {
+			return nil, &RuntimeError{Message: "reduce expects a list, reducer function, and optional initial value"}
+		}
+		items, ok := toSlice(args[0])
+		if !ok {
+			return nil, &RuntimeError{Message: "reduce expects a list"}
+		}
+		reducer, ok := args[1].(callable)
+		if !ok {
+			return nil, &RuntimeError{Message: "reduce function must be callable"}
+		}
+		var acc any
+		startIndex := 0
+		if len(args) == 3 {
+			acc = args[2]
+		} else {
+			if len(items) == 0 {
+				return nil, &RuntimeError{Message: "reduce of an empty list without an initial value is undefined"}
+			}
+			acc = items[0]
+			startIndex = 1
+		}
+		for n := startIndex; n < len(items); n++ {
+			next, err := reducer.Call([]any{acc, items[n]})
+			if err != nil {
+				return nil, err
+			}
+			acc = next
+		}
+		return acc, nil
+	}})
+	i.defineBuiltin("any", &BuiltinFunction{Name: "any", Fn: func(args []any) (any, error) {
+		if len(args) != 2 {
+			return nil, &RuntimeError{Message: "any expects a list and predicate"}
+		}
+		items, ok := toSlice(args[0])
+		if !ok {
+			return nil, &RuntimeError{Message: "any expects a list"}
+		}
+		predicate, ok := args[1].(callable)
+		if !ok {
+			return nil, &RuntimeError{Message: "any predicate must be callable"}
+		}
+		for _, item := range items {
+			matched, err := predicate.Call([]any{item})
+			if err != nil {
+				return nil, err
+			}
+			matchedBool, ok := matched.(bool)
+			if !ok {
+				return nil, &RuntimeError{Message: "any predicate must return bool"}
+			}
+			if matchedBool {
+				return true, nil
+			}
+		}
+		return false, nil
+	}})
+	i.defineBuiltin("all", &BuiltinFunction{Name: "all", Fn: func(args []any) (any, error) {
+		if len(args) != 2 {
+			return nil, &RuntimeError{Message: "all expects a list and predicate"}
+		}
+		items, ok := toSlice(args[0])
+		if !ok {
+			return nil, &RuntimeError{Message: "all expects a list"}
+		}
+		predicate, ok := args[1].(callable)
+		if !ok {
+			return nil, &RuntimeError{Message: "all predicate must be callable"}
+		}
+		for _, item := range items {
+			matched, err := predicate.Call([]any{item})
+			if err != nil {
+				return nil, err
+			}
+			matchedBool, ok := matched.(bool)
+			if !ok {
+				return nil, &RuntimeError{Message: "all predicate must return bool"}
+			}
+			if !matchedBool {
+				return false, nil
+			}
+		}
+		return true, nil
+	}})
+	i.defineBuiltin("find", &BuiltinFunction{Name: "find", Fn: func(args []any) (any, error) {
+		if len(args) != 2 {
+			return nil, &RuntimeError{Message: "find expects a list and predicate"}
+		}
+		items, ok := toSlice(args[0])
+		if !ok {
+			return nil, &RuntimeError{Message: "find expects a list"}
+		}
+		predicate, ok := args[1].(callable)
+		if !ok {
+			return nil, &RuntimeError{Message: "find predicate must be callable"}
+		}
+		for _, item := range items {
+			matched, err := predicate.Call([]any{item})
+			if err != nil {
+				return nil, err
+			}
+			matchedBool, ok := matched.(bool)
+			if !ok {
+				return nil, &RuntimeError{Message: "find predicate must return bool"}
+			}
+			if matchedBool {
+				return item, nil
+			}
+		}
+		return nil, nil
+	}})
+	i.defineBuiltin("zip", &BuiltinFunction{Name: "zip", Fn: func(args []any) (any, error) {
+		if len(args) != 2 {
+			return nil, &RuntimeError{Message: "zip expects two lists"}
+		}
+		left, leftOK := toSlice(args[0])
+		right, rightOK := toSlice(args[1])
+		if !leftOK || !rightOK {
+			return nil, &RuntimeError{Message: "zip expects list arguments"}
+		}
+		limit := len(left)
+		if len(right) < limit {
+			limit = len(right)
+		}
+		result := make([]any, limit)
+		for n := 0; n < limit; n++ {
+			result[n] = []any{left[n], right[n]}
+		}
+		return result, nil
+	}})
+	i.defineBuiltin("enumerate", &BuiltinFunction{Name: "enumerate", Fn: func(args []any) (any, error) {
+		if len(args) != 1 {
+			return nil, &RuntimeError{Message: "enumerate expects a list"}
+		}
+		items, ok := toSlice(args[0])
+		if !ok {
+			return nil, &RuntimeError{Message: "enumerate expects a list"}
+		}
+		result := make([]any, len(items))
+		for n, item := range items {
+			result[n] = []any{int64(n), item}
+		}
+		return result, nil
+	}})
+	i.defineBuiltin("text.format", &BuiltinFunction{Name: "text.format", Fn: func(args []any) (any, error) {
+		if len(args) < 1 {
+			return nil, &RuntimeError{Message: "text.format expects a template and values"}
+		}
+		template, ok := args[0].(string)
+		if !ok {
+			return nil, &RuntimeError{Message: "text.format template must be text"}
+		}
+		var out strings.Builder
+		argIdx := 1
+		for pos := 0; pos < len(template); {
+			if pos+1 < len(template) && template[pos] == '{' && template[pos+1] == '}' {
+				if argIdx >= len(args) {
+					return nil, &RuntimeError{Message: "text.format has more placeholders than arguments"}
+				}
+				out.WriteString(formatValue(args[argIdx]))
+				argIdx++
+				pos += 2
+				continue
+			}
+			if pos+1 < len(template) && template[pos] == '{' && template[pos+1] == '{' {
+				out.WriteByte('{')
+				pos += 2
+				continue
+			}
+			if pos+1 < len(template) && template[pos] == '}' && template[pos+1] == '}' {
+				out.WriteByte('}')
+				pos += 2
+				continue
+			}
+			out.WriteByte(template[pos])
+			pos++
+		}
+		if argIdx != len(args) {
+			return nil, &RuntimeError{Message: "text.format received unused arguments"}
+		}
+		return out.String(), nil
+	}})
+	i.defineBuiltin("text.slice", &BuiltinFunction{Name: "text.slice", Fn: func(args []any) (any, error) {
+		if len(args) < 2 || len(args) > 3 {
+			return nil, &RuntimeError{Message: "text.slice expects text, start, and optional end"}
+		}
+		text, ok := args[0].(string)
+		if !ok {
+			return nil, &RuntimeError{Message: "text.slice expects text"}
+		}
+		start, ok := numericInt(args[1])
+		if !ok {
+			return nil, &RuntimeError{Message: "text.slice start must be an integer"}
+		}
+		runes := []rune(text)
+		length := int64(len(runes))
+		end := length
+		if len(args) == 3 {
+			end, ok = numericInt(args[2])
+			if !ok {
+				return nil, &RuntimeError{Message: "text.slice end must be an integer"}
+			}
+		}
+		if start < 0 {
+			start += length
+		}
+		if end < 0 {
+			end += length
+		}
+		if start < 0 || end < start || end > length || start > length {
+			return nil, &RuntimeError{Message: "text.slice indices out of bounds"}
+		}
+		return string(runes[start:end]), nil
+	}})
+	i.defineBuiltin("text.index_of", &BuiltinFunction{Name: "text.index_of", Fn: func(args []any) (any, error) {
+		if len(args) != 2 {
+			return nil, &RuntimeError{Message: "text.index_of expects text and a substring"}
+		}
+		text, textOK := args[0].(string)
+		part, partOK := args[1].(string)
+		if !textOK || !partOK {
+			return nil, &RuntimeError{Message: "text.index_of expects text values"}
+		}
+		byteIdx := strings.Index(text, part)
+		if byteIdx < 0 {
+			return int64(-1), nil
+		}
+		return int64(len([]rune(text[:byteIdx]))), nil
+	}})
+	i.defineBuiltin("text.lines", &BuiltinFunction{Name: "text.lines", Fn: func(args []any) (any, error) {
+		if len(args) != 1 {
+			return nil, &RuntimeError{Message: "text.lines expects text"}
+		}
+		text, ok := args[0].(string)
+		if !ok {
+			return nil, &RuntimeError{Message: "text.lines expects text"}
+		}
+		normalized := strings.ReplaceAll(text, "\r\n", "\n")
+		parts := strings.Split(normalized, "\n")
+		result := make([]any, len(parts))
+		for n, part := range parts {
+			result[n] = part
+		}
+		return result, nil
+	}})
+	i.defineBuiltin("float.ask", &BuiltinFunction{Name: "float.ask", Fn: func(args []any) (any, error) {
+		prompt, err := typedAskPrompt(args, "float.ask")
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprint(i.Writer, prompt)
+		text, err := i.readInputLine()
+		if err != nil {
+			return nil, err
+		}
+		value, err := strconv.ParseFloat(strings.TrimSpace(text), 64)
+		if err != nil {
+			return nil, &RuntimeError{Message: fmt.Sprintf("float.ask could not parse %q as a float", text)}
+		}
+		return value, nil
+	}})
+	i.defineBuiltin("bool.ask", &BuiltinFunction{Name: "bool.ask", Fn: func(args []any) (any, error) {
+		prompt, err := typedAskPrompt(args, "bool.ask")
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprint(i.Writer, prompt)
+		text, err := i.readInputLine()
+		if err != nil {
+			return nil, err
+		}
+		switch strings.ToLower(strings.TrimSpace(text)) {
+		case "true", "yes", "y", "1":
+			return true, nil
+		case "false", "no", "n", "0":
+			return false, nil
+		default:
+			return nil, &RuntimeError{Message: fmt.Sprintf("bool.ask could not parse %q as a bool", text)}
+		}
+	}})
+	i.defineBuiltin("list.insert", &BuiltinFunction{Name: "list.insert", Fn: func(args []any) (any, error) {
+		if len(args) != 3 {
+			return nil, &RuntimeError{Message: "list.insert expects a list, index, and value"}
+		}
+		items, ok := toSlice(args[0])
+		if !ok {
+			return nil, &RuntimeError{Message: "list.insert expects a list"}
+		}
+		index, ok := numericInt(args[1])
+		if !ok {
+			return nil, &RuntimeError{Message: "list.insert index must be an integer"}
+		}
+		length := int64(len(items))
+		if index < 0 {
+			index += length
+		}
+		if index < 0 || index > length {
+			return nil, &RuntimeError{Message: "list.insert index out of bounds"}
+		}
+		result := make([]any, 0, len(items)+1)
+		result = append(result, items[:index]...)
+		result = append(result, args[2])
+		result = append(result, items[index:]...)
+		return result, nil
+	}})
+	i.defineBuiltin("list.remove_at", &BuiltinFunction{Name: "list.remove_at", Fn: func(args []any) (any, error) {
+		if len(args) != 2 {
+			return nil, &RuntimeError{Message: "list.remove_at expects a list and index"}
+		}
+		items, ok := toSlice(args[0])
+		if !ok {
+			return nil, &RuntimeError{Message: "list.remove_at expects a list"}
+		}
+		index, ok := numericInt(args[1])
+		if !ok {
+			return nil, &RuntimeError{Message: "list.remove_at index must be an integer"}
+		}
+		length := int64(len(items))
+		if index < 0 {
+			index += length
+		}
+		if index < 0 || index >= length {
+			return nil, &RuntimeError{Message: "list.remove_at index out of bounds"}
+		}
+		result := make([]any, 0, len(items)-1)
+		result = append(result, items[:index]...)
+		result = append(result, items[index+1:]...)
+		return result, nil
+	}})
+	i.defineBuiltin("list.index_of", &BuiltinFunction{Name: "list.index_of", Fn: func(args []any) (any, error) {
+		if len(args) != 2 {
+			return nil, &RuntimeError{Message: "list.index_of expects a list and value"}
+		}
+		items, ok := toSlice(args[0])
+		if !ok {
+			return nil, &RuntimeError{Message: "list.index_of expects a list"}
+		}
+		targetType := easeTypeName(args[1])
+		for n, item := range items {
+			if easeTypeName(item) == targetType && reflect.DeepEqual(item, args[1]) {
+				return int64(n), nil
+			}
+		}
+		return int64(-1), nil
+	}})
+	i.defineBuiltin("list.flatten", &BuiltinFunction{Name: "list.flatten", Fn: func(args []any) (any, error) {
+		if len(args) != 1 {
+			return nil, &RuntimeError{Message: "list.flatten expects a list"}
+		}
+		items, ok := toSlice(args[0])
+		if !ok {
+			return nil, &RuntimeError{Message: "list.flatten expects a list"}
+		}
+		result := make([]any, 0, len(items))
+		for _, item := range items {
+			if easeTypeName(item) == "list" {
+				if nested, isList := toSlice(item); isList {
+					result = append(result, nested...)
+					continue
+				}
+			}
+			result = append(result, item)
+		}
+		return result, nil
+	}})
+	i.defineBuiltin("map.merge", &BuiltinFunction{Name: "map.merge", Fn: func(args []any) (any, error) {
+		if len(args) != 2 {
+			return nil, &RuntimeError{Message: "map.merge expects two maps"}
+		}
+		left, leftOK := args[0].(map[string]any)
+		right, rightOK := args[1].(map[string]any)
+		if !leftOK || !rightOK {
+			return nil, &RuntimeError{Message: "map.merge expects map arguments"}
+		}
+		result := make(map[string]any, len(left)+len(right))
+		for key, value := range left {
+			result[key] = value
+		}
+		for key, value := range right {
+			result[key] = value
+		}
+		return result, nil
+	}})
+	i.defineBuiltin("map.entries", &BuiltinFunction{Name: "map.entries", Fn: func(args []any) (any, error) {
+		if len(args) != 1 {
+			return nil, &RuntimeError{Message: "map.entries expects a map"}
+		}
+		mapping, ok := args[0].(map[string]any)
+		if !ok {
+			return nil, &RuntimeError{Message: "map.entries expects a map"}
+		}
+		keys := make([]string, 0, len(mapping))
+		for key := range mapping {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		result := make([]any, len(keys))
+		for n, key := range keys {
+			result[n] = []any{key, mapping[key]}
+		}
+		return result, nil
+	}})
+	i.defineBuiltin("math.clamp", &BuiltinFunction{Name: "math.clamp", Fn: func(args []any) (any, error) {
+		if len(args) != 3 {
+			return nil, &RuntimeError{Message: "math.clamp expects value, min, and max"}
+		}
+		t := easeTypeName(args[0])
+		if (t != "int" && t != "float") || easeTypeName(args[1]) != t || easeTypeName(args[2]) != t {
+			return nil, &RuntimeError{Message: "math.clamp expects three numbers of the same numeric type"}
+		}
+		if t == "int" {
+			v, _ := numericInt(args[0])
+			low, _ := numericInt(args[1])
+			high, _ := numericInt(args[2])
+			if low > high {
+				return nil, &RuntimeError{Message: "math.clamp min cannot exceed max"}
+			}
+			if v < low {
+				return low, nil
+			}
+			if v > high {
+				return high, nil
+			}
+			return v, nil
+		}
+		v, _ := numericFloat(args[0])
+		low, _ := numericFloat(args[1])
+		high, _ := numericFloat(args[2])
+		if low > high {
+			return nil, &RuntimeError{Message: "math.clamp min cannot exceed max"}
+		}
+		if v < low {
+			return low, nil
+		}
+		if v > high {
+			return high, nil
+		}
+		return v, nil
+	}})
+	i.defineBuiltin("file.read_lines", &BuiltinFunction{Name: "file.read_lines", Fn: func(args []any) (any, error) {
+		if len(args) != 1 {
+			return nil, &RuntimeError{Message: "file.read_lines expects a path"}
+		}
+		path, ok := args[0].(string)
+		if !ok {
+			return nil, &RuntimeError{Message: "file.read_lines path must be text"}
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, &RuntimeError{Message: err.Error()}
+		}
+		normalized := strings.ReplaceAll(string(data), "\r\n", "\n")
+		parts := strings.Split(normalized, "\n")
+		result := make([]any, len(parts))
+		for n, part := range parts {
+			result[n] = part
+		}
+		return result, nil
+	}})
+	i.defineBuiltin("file.delete", &BuiltinFunction{Name: "file.delete", Fn: func(args []any) (any, error) {
+		if len(args) != 1 {
+			return nil, &RuntimeError{Message: "file.delete expects a path"}
+		}
+		path, ok := args[0].(string)
+		if !ok {
+			return nil, &RuntimeError{Message: "file.delete path must be text"}
+		}
+		if err := os.Remove(path); err != nil {
+			return nil, &RuntimeError{Message: err.Error()}
+		}
+		return nil, nil
+	}})
+	i.defineBuiltin("cli.args", &BuiltinFunction{Name: "cli.args", Fn: func(args []any) (any, error) {
+		if len(args) != 0 {
+			return nil, &RuntimeError{Message: "cli.args expects no arguments"}
+		}
+		if len(os.Args) <= 1 {
+			return []any{}, nil
+		}
+		result := make([]any, len(os.Args)-1)
+		for n, arg := range os.Args[1:] {
+			result[n] = arg
+		}
+		return result, nil
+	}})
 }
 
 func (i *Interpreter) defineBuiltin(name string, builtin *BuiltinFunction) {

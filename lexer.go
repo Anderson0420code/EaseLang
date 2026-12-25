@@ -139,6 +139,8 @@ func Lexer(source string) ([]Token, error) {
 						switch next {
 						case 'n':
 							value.WriteByte('\n')
+						case 'r':
+							value.WriteByte('\r')
 						case 't':
 							value.WriteByte('\t')
 						case '\\':

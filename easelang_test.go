@@ -426,3 +426,69 @@ catch err
 	}
 }
 
+func TestFunctionalTextAndCollectionEnhancements(t *testing.T) {
+	source := `#eas
+nums = [1, 2, 3, 4]
+output(nums | reduce((acc, x) => acc + x, 0))
+output(reduce(nums, (acc, x) => acc * x))
+output(any(nums, (x) => x > 3), all(nums, (x) => x > 0), find(nums, (x) => x > 2))
+output(zip(["a", "b"], [1, 2, 3]))
+output(enumerate(["x", "y"]))
+
+output(text.format("Hi {}, {{age}}={}", "Ada", 37))
+output(text.slice("a界bc", 1, -1), text.index_of("a界bc", "b"))
+output(text.lines("one\r\ntwo\nthree"))
+
+base = [10, 30]
+inserted = list.insert(base, 1, 20)
+removed = list.remove_at(inserted, -1)
+output(inserted, removed, list.index_of(inserted, 20), list.index_of(inserted, 99))
+output(list.flatten([[1, 2], 3, [4]]))
+
+merged = map.merge({"a": 1, "b": 2}, {"b": 20, "c": 3})
+output(map.entries(merged))
+output(math.clamp(15, 0, 10), math.clamp(-2.5, 0.0, 1.0))
+output(type(cli.args()))
+`
+	got := runEase(t, source, "")
+	wantLines := []string{
+		"10",
+		"24",
+		"true true 3",
+		"[[a, 1], [b, 2]]",
+		"[[0, x], [1, y]]",
+		"Hi Ada, {age}=37",
+		"界b 2",
+		"[one, two, three]",
+		"[10, 20, 30] [10, 20] 1 -1",
+		"[1, 2, 3, 4]",
+		"[[a, 1], [b, 20], [c, 3]]",
+		"10 0",
+		"list",
+	}
+	want := strings.Join(wantLines, "\n") + "\n"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestTypedFloatBoolAskAndFileLineHelpers(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/sample.txt"
+	source := `#eas
+pi = float.ask("Pi: ")
+ok = bool.ask("Ok: ")
+output(type(pi), pi, type(ok), ok)
+file.write("` + path + `", "line1\r\nline2")
+output(file.read_lines("` + path + `"))
+file.delete("` + path + `")
+output(file.exists("` + path + `"))
+`
+	got := runEase(t, source, "3.14\nyes\n")
+	want := "Pi: Ok: float 3.14 bool true\n[line1, line2]\nfalse\n"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+
